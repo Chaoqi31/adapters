@@ -59,28 +59,62 @@ def load_queries(data_path: Path | None = None) -> list[dict]:
     """Load FrontierFinance queries from a local JSONL file or Hugging Face."""
     if data_path is None:
         from huggingface_hub import hf_hub_download
+        from huggingface_hub.errors import HfHubHTTPError
 
-        data_path = Path(
-            hf_hub_download(
-                repo_id=HF_REPO_ID,
-                filename=HF_FILENAME,
-                repo_type="dataset",
-                revision=HF_REVISION,
+        try:
+            data_path = Path(
+                hf_hub_download(
+                    repo_id=HF_REPO_ID,
+                    filename=HF_FILENAME,
+                    repo_type="dataset",
+                    revision=HF_REVISION,
+                )
             )
-        )
-    queries = []
-    with open(data_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                queries.append(json.loads(line))
+        except (HfHubHTTPError, OSError) as exc:
+            raise RuntimeError(
+                f"Failed to download {HF_FILENAME} from {HF_REPO_ID}@{HF_REVISION}. "
+                "Accept the gated dataset terms on Hugging Face and authenticate "
+                "(`hf auth login` or `HF_TOKEN`), or pass `--data-path`."
+            ) from exc
+
+    queries: list[dict] = []
+    try:
+        with open(data_path, encoding="utf-8") as f:
+            for line_no, raw in enumerate(f, start=1):
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"Invalid JSON at {data_path}:{line_no}: {exc}"
+                    ) from exc
+                if not isinstance(record, dict):
+                    raise TypeError(
+                        f"Expected JSON object at {data_path}:{line_no}, "
+                        f"got {type(record).__name__}"
+                    )
+                queries.append(record)
+    except OSError as exc:
+        raise RuntimeError(f"Failed to read dataset file {data_path}: {exc}") from exc
+
+    if not queries:
+        raise ValueError(f"No queries found in {data_path}")
     return queries
+
+
+def sanitize_query_id(query_id: str) -> str:
+    """Sanitize an upstream query_id into a lowercase, registry-safe slug."""
+    safe = re.sub(r"[^a-z0-9-]+", "-", str(query_id).lower()).strip("-")
+    if not safe:
+        raise ValueError(f"Query id {query_id!r} sanitized to an empty string")
+    return safe
 
 
 def task_id_for(query_id: str) -> str:
     """Stable, registry-safe local task id derived from the upstream query_id."""
-    safe = re.sub(r"[^a-z0-9-]+", "-", str(query_id).lower()).strip("-")
-    return f"{TASK_PREFIX}{safe}"
+    return f"{TASK_PREFIX}{sanitize_query_id(query_id)}"
 
 
 def verifier_timeout_sec(num_rubrics: int) -> int:
@@ -121,10 +155,16 @@ def build_oracle_report(query: dict) -> str:
 
 def parity_subset(queries: list[dict]) -> list[dict]:
     """PARITY_SIZE queries, allocated to use cases by largest remainder, then sampled."""
+    if not queries:
+        return []
+    ordered = sorted(queries, key=lambda q: str(q["query_id"]))
+    if len(ordered) <= PARITY_SIZE:
+        return ordered
     strata: dict[str, list[dict]] = {}
-    for q in sorted(queries, key=lambda q: str(q["query_id"])):
-        strata.setdefault(q["use_cases"][0], []).append(q)
-    quota = {k: PARITY_SIZE * len(v) / len(queries) for k, v in strata.items()}
+    for q in ordered:
+        use_cases = q.get("use_cases") or ["unspecified"]
+        strata.setdefault(str(use_cases[0]), []).append(q)
+    quota = {k: PARITY_SIZE * len(v) / len(ordered) for k, v in strata.items()}
     counts = {k: math.floor(v) for k, v in quota.items()}
     for k in sorted(quota, key=lambda k: (counts[k] - quota[k], k))[
         : PARITY_SIZE - sum(counts.values())
@@ -194,19 +234,24 @@ class FrontierFinanceAdapter:
         )
 
     def _write_task(self, task_dir: Path, query: dict) -> None:
+        rubrics = query.get("rubrics") or []
+        if not rubrics:
+            raise ValueError(f"Query {query.get('query_id')!r} has no rubrics")
         shutil.copytree(TEMPLATE_DIR, task_dir)
         query_id = str(query["query_id"])
+        safe_query_id = sanitize_query_id(query_id)
 
         # task.toml
         toml_path = task_dir / "task.toml"
         toml_path.write_text(
             toml_path.read_text(encoding="utf-8")
+            .replace("{safe_query_id}", safe_query_id)
             .replace("{query_id}", query_id)
             .replace("{use_cases}", json.dumps(query.get("use_cases") or []))
             .replace("{capabilities}", json.dumps(query.get("capabilities") or []))
             .replace(
                 "{verifier_timeout_sec}",
-                f"{verifier_timeout_sec(len(query['rubrics']))}.0",
+                f"{verifier_timeout_sec(len(rubrics))}.0",
             ),
             encoding="utf-8",
         )

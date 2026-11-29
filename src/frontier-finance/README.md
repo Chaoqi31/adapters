@@ -17,11 +17,11 @@ FrontierFinance ([blog](https://samaya.ai/blog/frontier-finance), [website](http
 
 - **Data loading:** downloads `frontier_finance_public.jsonl` from Hugging Face at a pinned revision (requires accepting the dataset terms and `hf auth login` / `HF_TOKEN`), or reads a local copy via `--data-path`.
 - **Stable task IDs:** `frontier-finance-<query_id>`, using the upstream 16-hex `query_id`; task names are `samaya-ai/frontier-finance__<query_id>`.
-- **Upstream grading:** the Docker image installs the `frontier-finance` grader at a pinned commit in an isolated virtualenv (`/opt/ff-grader`), using upstream's `uv.lock` so the judge SDK versions (anthropic 0.116.0, google-genai 2.10.0, openai 2.44.0) match upstream. `tests/grade.py` builds the upstream `EvalItem` from the task's rubrics and the agent's report and calls the upstream `Grader` with the judge panel and settings from upstream `eval.example.yaml` (`max_rubrics_per_call=30`, `max_tokens=32000`, `request_timeout=120`, `max_retries=2`, `max_json_parse_retries=1`). Prompts, batching, parsing, and majority voting are the upstream code. The grader code is upstream `8b71342`, unchanged.
+- **Upstream grading:** the separate verifier image (`tests/Dockerfile`) installs the `frontier-finance` grader at a pinned commit in an isolated virtualenv (`/opt/ff-grader`), using upstream's `uv.lock` so the judge SDK versions (anthropic 0.116.0, google-genai 2.10.0, openai 2.44.0) match upstream. `tests/grade.py` builds the upstream `EvalItem` from the task's rubrics and the agent's report and calls the upstream `Grader` with the judge panel and settings from upstream `eval.example.yaml` (`max_rubrics_per_call=30`, `max_tokens=32000`, `request_timeout=120`, `max_retries=2`, `max_json_parse_retries=1`). Prompts, batching, parsing, and majority voting are the upstream code. The grader code is upstream `8b71342`, unchanged.
 - **Reward:** `reward` in `/logs/verifier/reward.json` is the task's rubric qualification rate, so over trials that produce a reward the Harbor mean equals upstream `macro_avg_qualification_rate_on_all_queries` (see Notes & Caveats for trials without a reward). Per-rubric judgements and the `must_have` qualification rate are written to `/logs/verifier/grading.json`.
-- **Rubrics hidden from the agent:** rubrics live only in `tests/`, which Harbor copies in after the agent finishes.
+- **Rubrics and grader hidden from the agent:** the agent container (`environment/Dockerfile`) is a minimal `python:3.13-slim` environment with no grader package, benchmark metadata, or rubrics. Rubrics and `/opt/ff-grader` exist only in the separate verifier container built from `tests/Dockerfile`.
 - **Internet access:** the agent needs web access for research, set explicitly with `network_mode = "public"` on the agent and the verifier. The verifier calls the Anthropic, Google, and OpenAI APIs.
-- **Separate verifier:** grading runs in a fresh container built from the same image (`[verifier] environment_mode = "separate"`). Only `/app/report.md` is handed over (task-level `artifacts`), so the agent cannot modify the grader. This also lets `harbor regrade` re-grade recorded reports without re-running the agent.
+- **Separate verifier:** grading runs in a separate container built from `tests/Dockerfile` (`[verifier] environment_mode = "separate"`). Only `/app/report.md` is handed over (task-level `artifacts`), so the agent cannot see or modify the grader or rubrics. This also lets `harbor regrade` re-grade recorded reports without re-running the agent.
 
 ## Generated Task Structure
 
@@ -31,11 +31,12 @@ frontier-finance/
 │   ├── task.toml                 # Task config; separate verifier; verifier.env passes judge keys and optional base URLs; verifier timeout sized per task
 │   ├── instruction.md            # The query, its date, and the output location (/app/report.md)
 │   ├── environment/
-│   │   └── Dockerfile            # python:3.13-slim + pinned upstream grader in /opt/ff-grader
+│   │   └── Dockerfile            # Minimal python:3.13-slim agent environment (no grader or rubrics)
 │   ├── solution/
 │   │   ├── solve.sh              # Copies oracle_report.md to /app/report.md
 │   │   └── oracle_report.md      # Reference report assembled from the rubrics
 │   └── tests/
+│       ├── Dockerfile            # Separate verifier image: pinned upstream grader in /opt/ff-grader + /tests
 │       ├── test.sh               # Runs grade.py with the grader virtualenv
 │       ├── grade.py              # Calls the upstream Grader; writes reward.json and grading.json
 │       ├── rubrics.jsonl         # This query's record in the upstream JSONL format
@@ -46,13 +47,16 @@ Adapter code layout:
 
 ```
 src/frontier-finance/
+├── .python-version
 ├── README.md
 ├── adapter_metadata.json
+├── docs/oracle-pass.png          # Terminal capture of the 220/220 oracle run
 ├── judge_calibration.py          # Judge-path check: rotate oracle reports across trials, summarize regrades
 ├── parity_experiment.json
 ├── pyproject.toml
 ├── run_frontier-finance.yaml
 ├── run_frontier-finance_parity.yaml   # Harbor side of parity: claude-code on Daytona
+├── uv.lock
 └── src/frontier_finance/
     ├── __init__.py
     ├── adapter.py
@@ -62,7 +66,7 @@ src/frontier-finance/
         ├── instruction.md
         ├── environment/Dockerfile
         ├── solution/solve.sh
-        └── tests/{test.sh,grade.py}
+        └── tests/{Dockerfile,test.sh,grade.py}
 ```
 
 ## Run Evaluation / Harness
@@ -131,7 +135,7 @@ Parity matches: the run-score ranges of the two sides overlap (table below). Ups
 
 | Agent | Model | Metric | Number of Runs | Dataset Size | Original Benchmark Performance | Harbor Adapter Performance |
 |-------|-------|--------|------------------|--------------|------------------------------|----------------------------|
-| claude-code@2.1.330 | claude-haiku-5-5 | Macro rubric qualification rate | 3 | 11 tasks (5% of 220) | 0.3334 ± 0.0026 | 0.3648 ± 0.0271 |
+| claude-code@2.1.330 | claude-haiku-5-5 | Macro rubric qualification rate (`macro_avg_qualification_rate_on_all_queries`) | 3 | 11 tasks (5% of 220) | 0.3334 ± 0.0026 | 0.3648 ± 0.0271 |
 
 Scores are mean ± sample SEM over runs, as fractions. Original runs: 0.3355, 0.3365, 0.3281 (range 0.328 to 0.337). Harbor runs: 0.4144, 0.3208, 0.3591 (range 0.321 to 0.414). The ranges overlap. Paired by task (Harbor minus original, each task's mean over its three runs), the difference is +0.031 with a 95% interval of [-0.021, +0.083] over the 11 tasks: 7 tasks higher on Harbor, 4 lower. So the experiment rules out a difference larger than about 0.08 in Harbor's favour or 0.02 against it on these tasks. One task, `8d7ee1f4`, scored higher on Harbor in all three runs (0.55 to 0.59 against 0.36 to 0.41). With three runs per side, the chance that one task's six runs separate completely with no real difference is 2/C(6,3) = 0.1, so about 1 of the 11 tasks is expected to do so by chance. In the first set of original-side runs below it scored 0.55, 0.55 and 0.18 (earlier panel), and across tasks report lengths show no systematic difference (the Harbor report is longer on 6 of 11 tasks, median length ratio 1.01). On this task, though, the Harbor reports are longer in all three runs (12.8 to 16.0 KB against 8.9 to 11.3 KB). It is read as run-to-run variance; no extra runs were made.
 
@@ -140,7 +144,7 @@ All 66 agent runs (11 queries × 3 runs × 2 sides) ended with claude-code statu
 **Earlier runs and gradings.** The reported numbers are the third comparison; all three overlapped.
 1. A first set of original-side runs, graded like the Harbor runs with a cheap judge panel (`claude-haiku-5-5`, `gemini-3.8-flash`, `gpt-6-luna`) through a grader fork that let the pinned commit call these newer models: original 0.3868, 0.4017, 0.2734 (0.3540 ± 0.0405), Harbor 0.4064, 0.2957, 0.3324 (0.3448 ± 0.0326). Its install step used `apt-get install -y --no-install-recommends curl bash nodejs npm procps` at image build time, while Harbor runs `apt-get update && apt-get install -y nodejs npm procps` at agent setup (the image already has curl and bash), which also pulls in Debian's recommended packages.
 2. To make the install step identical, the runner now uses Harbor's exact command (fork commit `ada6995`), and the original side was run three more times. With the cheap panel: original 0.3272, 0.3499, 0.2795 (0.3189 ± 0.0207) against the same Harbor runs.
-3. To drop the grader change, the 33 original-side reports of step 2 and the 33 Harbor reports were regraded with the upstream panel and the unmodified grader (the upstream CLI on the original side, `harbor job regrade` on the Harbor side). The switch was decided after the two cheap-panel comparisons above were known and before this regrade ran; the regrade was run once, and every grading made is reported here. These are the numbers in the table. Only the original side was rerun after the install fix, because nothing changed on the Harbor side; the reported original runs are three full batches run after the Harbor runs, while the first set and the Harbor runs followed the sanity, one run, three runs order. The agent runs were not repeated, so the Harbor agent containers still held the earlier grader fork in `/opt/ff-grader`, which the agent does not use; grading ran in fresh verifier containers built with the unmodified grader.
+3. To drop the grader change, the 33 original-side reports of step 2 and the 33 Harbor reports were regraded with the upstream panel and the unmodified grader (the upstream CLI on the original side, `harbor job regrade` on the Harbor side). The switch was decided after the two cheap-panel comparisons above were known and before this regrade ran; the regrade was run once, and every grading made is reported here. These are the numbers in the table. Only the original side was rerun after the install fix, because nothing changed on the Harbor side; the reported original runs are three full batches run after the Harbor runs, while the first set and the Harbor runs followed the sanity, one run, three runs order. The agent runs were not repeated, so both sides' agent containers still held the earlier grader fork in `/opt/ff-grader`, which the agent did not use; grading ran in fresh verifier containers built with the unmodified grader. After parity completed, `/opt/ff-grader` was moved out of `environment/Dockerfile` into `tests/Dockerfile` so the agent container holds no grader code or benchmark metadata.
 
 **Cross-grade (earlier panel).** Before the switch, the 11 reports of Harbor run 2 were also graded twice with the upstream CLI and the cheap panel (`collect --summaries`, then `frontier-finance-grader`). Over the 424 rubric labels, Harbor and the CLI agree on 417 (98.3%) and 414 (97.6%), and the two CLI gradings agree with each other on 413 (97.4%). The macro is 0.2957 in Harbor and 0.3065 and 0.2958 from the CLI. Those judges ran without `temperature=0`, so repeated gradings of one report differ on a few rubrics; the Harbor and CLI paths differ no more than the CLI differs from itself. The check compares the two grading paths, which run the same grader code either way.
 
@@ -151,7 +155,7 @@ Both sides run the same `claude-code` version and model with Harbor's flags (`--
 - Original parity repository: [Chaoqi31/frontier-finance, branch `harbor-parity`](https://github.com/Chaoqi31/frontier-finance/tree/harbor-parity/harbor_parity), a fork of [samaya-ai/frontier-finance](https://github.com/samaya-ai/frontier-finance) @ `8b71342` that adds `harbor_parity/` and leaves the grader unchanged
 - Adapter PR: [harbor-index/adapters#16](https://github.com/harbor-index/adapters/pull/16)
 - Dataset PR: [harbor-framework/harbor-datasets#287](https://github.com/harbor-framework/harbor-datasets/pull/287)
-- Parity and oracle results: [harborframework/parity-experiments PR #291](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/291). That repository is over the Hub's file limit and refuses uploads for now, so the files are in a gated mirror, [Chaoqi31/frontier-finance-parity-experiments](https://huggingface.co/datasets/Chaoqi31/frontier-finance-parity-experiments), gated like the source dataset.
+- Parity and oracle results: [harborframework/parity-experiments PR #291](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/291). That repository is over the Hub's file limit and refuses uploads for now, so the files are in a gated mirror, [Chaoqi31/frontier-finance-parity-experiments](https://huggingface.co/datasets/Chaoqi31/frontier-finance-parity-experiments/tree/9e8b75f7b2320dcf4996906d3cc1e70ebb5cdefd/adapters/frontier-finance), gated like the source dataset.
 
 Reproduction (keys come from the environment):
 
@@ -193,7 +197,7 @@ Grading follows one rule too. A query whose grading lost any judge's votes (`jud
 - **Prompt adaptation.** Upstream does not define a system prompt for the system under test. The Harbor instruction gives the query, tells the agent to treat `query_date` as "today", and asks for a self-contained Markdown report at `/app/report.md`. Both parity sides pass this instruction unchanged.
 - **Cost and time.** Grading calls three judge models in batches of 30 rubrics, so one task can need up to 48 judge calls (475 rubrics). The adapter sets each task's verifier timeout from its rubric count: 360 s per sequential judge call (upstream's 120 s request timeout times three attempts, since `max_retries=2`) plus 600 s, with a 1800 s floor; the largest task gets 17880 s. JSON-parse retries are not budgeted. Measured on Docker with the upstream panel and the oracle report: the 475-rubric task graded in 26.5 minutes (9% of its 17880 s timeout) and the 203-rubric task in 6.8 minutes (5% of its 8160 s timeout); the two cost about $4.4 in judge calls together.
 - **Time-sensitive data.** Queries are anchored to dates from 2024 to 2026. Agents with live web access may see information published after `query_date`, so scores can be optimistic relative to an agent restricted to information available on that date. Both sides of parity share this condition.
-- **Rubrics and grader are out of the agent's reach.** The verifier runs in its own container, and `tests/` (rubrics and oracle copy) is only present there.
+- **Rubrics and grader are out of the agent's reach.** The verifier runs in its own container built from `tests/Dockerfile`, so neither `/opt/ff-grader` nor `tests/` (rubrics and oracle copy) exists in the agent container.
 - **Data terms.** The dataset is gated on Hugging Face, and its terms say: "you agree to not reshare this dataset outside of a gated or private repository on the HF hub". Generated tasks contain the rubrics. The tasks are submitted to `harbor-datasets` ([#287](https://github.com/harbor-framework/harbor-datasets/pull/287)) with the terms stated here and in the dataset's README and `dataset.toml`, following GAIA, whose Hugging Face gate has the same wording and whose answers are in `harbor-datasets`. Other gated sources there with their answers (GPQA-diamond, HLE, DeepSynth) have differently worded terms. Generating the tasks requires accepting the terms on Hugging Face. Please do not copy the rubrics or oracle reports anywhere that is not gated or private.
 
 ## Installation / Prerequisites
