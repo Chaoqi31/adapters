@@ -33,7 +33,7 @@
           "None"
         ],
         "parity_costs": "$26.66",
-        "notes": "Parity on the 11-task --split parity subset (5%, stratified by use case), 3 runs per side, graded on both sides by the unmodified upstream grader with upstream's judge panel (claude-sonnet-4-6, gemini-3.1-pro-preview, gpt-5.4). Oracle reports are constructed from rubrics; byte-identical oracle reports skip the judges. Gateway spend: ~$22.30 for parity and its checks, plus ~$4.37 for the large-task judge check."
+        "notes": "Parity on the 11-task --split parity subset (5%, stratified by use case), 3 runs per side, graded on both sides by the unmodified upstream grader with upstream's judge panel (claude-sonnet-4-6, gemini-3.1-pro-preview, gpt-5.4). Oracle reports are constructed from rubrics. Byte-identical oracle reports skip the judges only when FF_ORACLE_SHORTCUT=1 (opt-in via run_frontier-finance_oracle.yaml or --ve FF_ORACLE_SHORTCUT=1). Gateway spend: ~$22.30 for parity and its checks, plus ~$4.37 for the large-task judge check."
       }
     ]
   }

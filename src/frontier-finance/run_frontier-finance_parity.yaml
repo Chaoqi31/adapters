@@ -26,5 +26,5 @@ agents:
     kwargs:
       version: "2.1.330"
 datasets:
-  # uv run frontier-finance --split parity --output-dir ../../datasets/frontier-finance-parity
+  # uv run frontier-finance --split parity --overwrite --output-dir ../../datasets/frontier-finance-parity
   - path: datasets/frontier-finance-parity
