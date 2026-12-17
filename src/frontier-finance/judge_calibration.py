@@ -5,7 +5,7 @@ proves only the plumbing. This script builds the two controls that exercise the
 judges, both regraded through Harbor with the shortcut off:
 
   positive  each task's own oracle report
-  negative  the oracle report of a different task (reports rotated by one)
+  negative  the oracle report of a different task (rotated across distinct tasks)
 
 Usage (from the adapters repo root):
 
@@ -31,21 +31,39 @@ def trial_dirs(job: Path) -> list[Path]:
     return sorted(p for p in job.iterdir() if (p / "result.json").is_file())
 
 
+def task_name(trial: Path) -> str:
+    data = json.loads((trial / "result.json").read_text())
+    name = data.get("task_name") if isinstance(data, dict) else None
+    if not isinstance(name, str) or not name:
+        raise SystemExit(f"{trial / 'result.json'} is missing a valid task_name")
+    return name
+
+
 def swap(src: Path, dst: Path) -> None:
     if dst.exists():
         raise SystemExit(f"{dst} already exists")
+    trials = trial_dirs(src)
+    by_task: dict[str, list[Path]] = defaultdict(list)
+    for t in trials:
+        by_task[task_name(t)].append(t)
+    if len(by_task) < 2:
+        raise SystemExit(
+            f"need at least two distinct tasks to swap reports (found {len(by_task)})"
+        )
+    groups = [by_task[task] for task in sorted(by_task)]
+    reports = {t.name: (t / REPORT).read_bytes() for t in trials}
     shutil.copytree(src, dst)
-    trials = trial_dirs(dst)
-    if len(trials) < 2:
-        raise SystemExit("need at least two trials to swap reports")
-    reports = [(t / REPORT).read_bytes() for t in trials]
-    for i, t in enumerate(trials):
-        (t / REPORT).write_bytes(reports[(i + 1) % len(reports)])
-    print(f"Rotated report.md across {len(trials)} trials into {dst}")
+    for i, group in enumerate(groups):
+        donor = groups[(i + 1) % len(groups)]
+        for j, t in enumerate(group):
+            (dst / t.name / REPORT).write_bytes(reports[donor[j % len(donor)].name])
+    print(
+        f"Rotated report.md across {len(trials)} trials ({len(groups)} tasks) into {dst}"
+    )
 
 
 def summarize(job: Path) -> None:
-    rewards, errors, short_panel = [], [], 0
+    rewards, no_response, errors, short_panel = [], [], [], 0
     by_type: dict[str, list[bool]] = defaultdict(list)
     for t in trial_dirs(job):
         grading = t / "verifier" / "grading.json"
@@ -55,7 +73,10 @@ def summarize(job: Path) -> None:
                 f"{t.name} used the oracle shortcut; regrade with FF_ORACLE_SHORTCUT=0"
             )
         if g.get("failed", True) or "qualification_rate" not in g:
-            errors.append(t.name)
+            if g.get("failure_reason") == "no_response":
+                no_response.append(t.name)
+            else:
+                errors.append(t.name)
             continue
         rewards.append(g["qualification_rate"])
         short_panel += g["judges_voted"] < len(g["judge_models"])
@@ -72,7 +93,9 @@ def summarize(job: Path) -> None:
             f"min {min(rewards):.3f}  max {max(rewards):.3f}"
         )
     print(
-        f"no reward (judge_error or missing): {len(errors)}  fewer judges than configured: {short_panel}"
+        f"no_response: {len(no_response)}  "
+        f"no reward (judge_error or missing): {len(errors)}  "
+        f"fewer judges than configured: {short_panel}"
     )
     for rtype, labels in sorted(by_type.items(), key=lambda kv: -len(kv[1])):
         print(
@@ -85,7 +108,9 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("swap", help="copy a job and rotate report.md across its trials")
+    p = sub.add_parser(
+        "swap", help="copy a job and rotate report.md across distinct tasks"
+    )
     p.add_argument("src", type=Path)
     p.add_argument("dst", type=Path)
     p = sub.add_parser("summary", help="summarize regraded jobs")

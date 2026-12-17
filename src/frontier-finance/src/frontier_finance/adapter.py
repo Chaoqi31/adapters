@@ -36,8 +36,10 @@ PARITY_SIZE = 11
 PARITY_SEED = 0
 
 # Upstream grader settings (eval.example.yaml): three judges, 30 rubrics per call,
-# 120 s request timeout, 2 SDK retries. Calls run sequentially, so the verifier
-# budget is every call timing out on every attempt, plus a fixed margin.
+# 120 s request timeout, 2 SDK retries (3 attempts per batch) plus a fixed margin.
+# Calls run sequentially; this is a budget estimate, not a strict upper bound,
+# because upstream allows MAX_JSON_PARSE_RETRIES = 1 per batch and GeminiJudge
+# does not forward timeout or max_retries.
 JUDGE_PANEL_SIZE = 3
 MAX_RUBRICS_PER_CALL = 30
 JUDGE_REQUEST_TIMEOUT_SEC = 120

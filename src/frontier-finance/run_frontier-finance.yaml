@@ -1,8 +1,9 @@
 # Reference config for FrontierFinance.
-# The verifier needs ANTHROPIC_API_KEY, OPENAI_API_KEY and GEMINI_API_KEY
-# (placeholders are fine for the oracle agent, which never calls the judges;
-# use placeholders of several characters, since Harbor redacts key values from
-# collected artifacts).
+# The verifier needs ANTHROPIC_API_KEY, OPENAI_API_KEY and GEMINI_API_KEY.
+# The oracle shortcut defaults to off so normal agent runs always call the judges;
+# for a zero-API-call oracle check with multi-character placeholder keys (Harbor
+# redacts key values from collected artifacts), use run_frontier-finance_oracle.yaml
+# or pass --ve FF_ORACLE_SHORTCUT=1.
 jobs_dir: jobs
 n_attempts: 1
 timeout_multiplier: 1.0
